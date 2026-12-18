@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from aiogram import Bot, Dispatcher
 from aiogram.types import Message, ChatPermissions
 
-TOKEN = os.getenv("BOT_TOKEN") or "9016828106:AAHj70XIXl6vJ4njXhK7GxgbutBe5dZRrWA"
+TOKEN = os.getenv("BOT_TOKEN")
 MAIN_ADMIN_ID = 5887489602
 
 dp = Dispatcher()
@@ -936,27 +936,63 @@ async def notify_known_chats(bot: Bot, text: str):
             print(f"Не удалось отправить статус в чат {chat_id}: {e}")
 
 
+async def handle_health_check(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+):
+    try:
+        request = await asyncio.wait_for(reader.readline(), timeout=5)
+        parts = request.decode("latin-1").split()
+        if len(parts) == 3:
+            method, path, _ = parts
+            healthy = method == "GET" and path.split("?", 1)[0] in ("/", "/health")
+        else:
+            healthy = False
+    except TimeoutError:
+        healthy = False
+
+    status = "200 OK" if healthy else "404 Not Found"
+    body = b"OK" if healthy else b"Not Found"
+    response = (
+        f"HTTP/1.1 {status}\r\n"
+        f"Content-Length: {len(body)}\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+    ).encode("ascii") + body
+    writer.write(response)
+    await writer.drain()
+    writer.close()
+    await writer.wait_closed()
+
+
 async def main():
-    if not TOKEN or TOKEN == "ВСТАВЬ_НОВЫЙ_ТОКЕН":
-        raise RuntimeError("Сначала вставь новый токен Telegram.")
+    if not TOKEN:
+        raise RuntimeError("Укажи токен Telegram в переменной окружения BOT_TOKEN.")
     if MAIN_ADMIN_ID == 0:
         raise RuntimeError("Сначала укажи свой Telegram ID в MAIN_ADMIN_ID.")
     init_db()
     bot = Bot(token=TOKEN)
-    await bot.delete_webhook(drop_pending_updates=True)
-    await notify_known_chats(bot, "🟢 GoldBot активен!")
-    print("GoldBot запущен!")
+    port = int(os.getenv("PORT", "10000"))
+    server = await asyncio.start_server(handle_health_check, "0.0.0.0", port)
     try:
-        await dp.start_polling(bot)
+        print(f"HTTP health check доступен на порту {port}")
+        async with server:
+            await bot.delete_webhook(drop_pending_updates=True)
+            await notify_known_chats(bot, "🟢 GoldBot активен!")
+            print("GoldBot запущен!")
+            await dp.start_polling(bot)
     finally:
         # Срабатывает при штатной остановке, например Ctrl+C.
         await notify_known_chats(bot, "🔴 GoldBot неактивен!")
         await bot.session.close()
 
 
-if __name__ == "__main__":
+def run():
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
         print("GoldBot остановлен.")
+
+
+if __name__ == "__main__":
+    run()
 
